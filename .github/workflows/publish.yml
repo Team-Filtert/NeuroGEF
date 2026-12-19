@@ -1,0 +1,237 @@
+
+name: Publish Game
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Game version to publish
+        required: true
+        default: '4.6.3'
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build game
+    runs-on: ubuntu-latest
+
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    env:
+      VERSION: ${{ inputs.version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Prepare directories
+        run: |
+          mkdir -p bin build/windows build/macos build/linux dist
+          mkdir -p "$HOME/.local/share/godot/export_templates"
+
+      - name: Cache Godot engine + export templates
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.0.0
+        with:
+          path: |
+            bin/godot
+            ~/.local/share/godot/export_templates/${{ env.VERSION }}.stable
+          key: godot-${{ env.VERSION }}-linux-x86_64
+
+      - name: Download Godot
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+            GODOT_ARCHIVE: "Godot_v${{ env.VERSION }}-stable_linux.x86_64.zip"
+            TEMPLATE_ARCHIVE: "Godot_v${{ env.VERSION }}-stable_export_templates.tpz"
+            DOWNLOAD_URL: "https://github.com/godotengine/godot/releases/download/${{ env.VERSION }}-stable"
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/godot-downloads"
+
+          cd "$RUNNER_TEMP/godot-downloads"
+
+          curl -fL -o "$GODOT_ARCHIVE" \
+            "$DOWNLOAD_URL/$GODOT_ARCHIVE"
+
+          curl -fL -o "$TEMPLATE_ARCHIVE" \
+            "$DOWNLOAD_URL/$TEMPLATE_ARCHIVE"
+
+          curl -fL -o SHA512-SUMS.txt \
+            "$DOWNLOAD_URL/SHA512-SUMS.txt"
+
+          # Verify downloaded archives
+          grep -F "$GODOT_ARCHIVE" SHA512-SUMS.txt | sha512sum -c -
+          grep -F "$TEMPLATE_ARCHIVE" SHA512-SUMS.txt | sha512sum -c -
+
+          # Install Godot
+          unzip -q "$GODOT_ARCHIVE" -d "$RUNNER_TEMP/godot-engine"
+
+          mv "$RUNNER_TEMP/godot-engine/Godot_v${VERSION}-stable_linux.x86_64" \
+            "$GITHUB_WORKSPACE/bin/godot"
+
+          # Install export templates
+          unzip -q "$TEMPLATE_ARCHIVE" -d "$RUNNER_TEMP/godot-templates"
+
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${VERSION}.stable"
+
+          mkdir -p "$TEMPLATE_DIR"
+          cp -a "$RUNNER_TEMP/godot-templates/templates/." "$TEMPLATE_DIR/"
+
+      - name: Setup Godot
+        run: |
+          chmod +x ./bin/godot
+          ./bin/godot --version
+
+      - name: Import project resources
+        run: |
+          ./bin/godot --headless --editor --path . --quit
+
+      - name: Export Windows build
+        run: |
+          ./bin/godot --headless --path . \
+            --export-release "Windows Desktop" \
+            ./build/windows/neurojrpg.exe
+
+      - name: Export macOS build
+        run: |
+          ./bin/godot --headless --path . \
+            --export-release "macOS" \
+            ./build/macos/neurojrpg.app
+
+      - name: Export Linux build
+        run: |
+          ./bin/godot --headless --path . \
+            --export-release "Linux" \
+            ./build/linux/neurojrpg
+
+          chmod +x ./build/linux/neurojrpg
+
+      - name: Validate builds
+        run: |
+          set -euo pipefail
+
+          test -f ./build/windows/neurojrpg.exe
+          test -d ./build/macos/neurojrpg.app
+          test -x ./build/linux/neurojrpg
+
+      - name: Package builds
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Windows
+          cd build/windows
+          zip -r "$GITHUB_WORKSPACE/dist/neuro-gef-win.zip" .
+
+          # macOS
+          cd "$GITHUB_WORKSPACE/build/macos"
+          zip -r "$GITHUB_WORKSPACE/dist/neuro-gef-mac.zip" .
+
+          # Linux
+          tar -czf "$GITHUB_WORKSPACE/dist/neuro-gef-linux.tar.gz" \
+            -C "$GITHUB_WORKSPACE/build/linux" .
+
+      - name: Attest Windows build
+        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.0.0
+        with:
+          subject-path: ./dist/neuro-gef-win.zip
+
+      - name: Attest macOS build
+        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.0.0
+        with:
+          subject-path: ./dist/neuro-gef-mac.zip
+
+      - name: Attest Linux build
+        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.0.0
+        with:
+          subject-path: ./dist/neuro-gef-linux.tar.gz
+
+      - name: Upload artifacts
+        id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        with:
+          name: neuro-sama_gef
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  distribute:
+    name: Upload to itch.io
+    needs: build
+    runs-on: ubuntu-latest
+
+    environment:
+      name: itch.io
+      url: https://teamfiltered.itch.io/neuro-sama-the-good-the
+
+    permissions: {}
+
+    env:
+      BUTLER_VERSION: 15.29.0
+      BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+      RELEASE_VERSION: ${{ inputs.version }}
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ./dist
+
+      - name: Setup Butler
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl -fL -o "$RUNNER_TEMP/butler.zip" \
+            "https://broth.itch.zone/butler/linux-amd64/${BUTLER_VERSION}/archive.zip"
+
+          mkdir -p "$RUNNER_TEMP/butler"
+
+          unzip -q "$RUNNER_TEMP/butler.zip" \
+            -d "$RUNNER_TEMP/butler"
+
+          chmod +x "$RUNNER_TEMP/butler/butler"
+
+          echo "$RUNNER_TEMP/butler" >> "$GITHUB_PATH"
+
+          "$RUNNER_TEMP/butler/butler" login
+
+      - name: Upload Windows build
+        run: |
+          butler push ./dist/neuro-gef-win.zip \
+            TeamFiltered/neuro-sama-the-good-the:windows \
+            --userversion "$RELEASE_VERSION"
+
+      - name: Upload macOS build
+        run: |
+          butler push ./dist/neuro-gef-mac.zip \
+            TeamFiltered/neuro-sama-the-good-the:osx \
+            --userversion "$RELEASE_VERSION"
+
+      - name: Upload Linux build
+        run: |
+          butler push ./dist/neuro-gef-linux.tar.gz \
+            TeamFiltered/neuro-sama-the-good-the:linux \
+            --userversion "$RELEASE_VERSION"
+
+      # - name: Post to Discord webhook
+      #   env:
+      #     PUBLISH_WEBHOOK: ${{ secrets.PUBLISH_WEBHOOK }}
+      #   run: |
+      #     curl -fX POST "$PUBLISH_WEBHOOK" \
+      #       -H "Content-Type: application/json" \
+      #       -d '{"content":"New game version published!"}'

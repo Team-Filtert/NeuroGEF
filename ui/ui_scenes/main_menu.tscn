@@ -4,7 +4,7 @@
 [ext_resource type="Texture2D" uid="uid://c5pmjkk3g05wp" path="res://assets/ui/ngef_logo.png" id="2_2gmvg"]
 [ext_resource type="Script" uid="uid://deuflo4ae4wyu" path="res://ui/ui_scenes/gear_background.gd" id="3_gears"]
 [ext_resource type="Texture2D" uid="uid://bsnwclgxalyra" path="res://assets/ui/heart_gear.svg" id="4_gearicon"]
-[ext_resource type="Theme" path="res://data/themes/main_menu_theme.tres" id="5_menutheme"]
+[ext_resource type="Theme" uid="uid://c0ra476p4douv" path="res://data/themes/main_menu_theme.tres" id="5_menutheme"]
 
 [node name="MainMenu" type="Control" unique_id=1690452006]
 layout_mode = 3
